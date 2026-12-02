@@ -1,6 +1,18 @@
 // Operaciones de pdf-lib. Corren dentro de un worker (pdf-worker.js) para no congelar la página con PDF pesados;
 // no tocan el DOM, así que también se pueden probar con node --test.
-import { PDFArray, PDFDocument, PDFName, PDFRawStream, concatTransformationMatrix, degrees, popGraphicsState, pushGraphicsState } from "@cantoo/pdf-lib";
+import {
+  PDFArray,
+  PDFDict,
+  PDFDocument,
+  PDFName,
+  PDFRawStream,
+  PDFStream,
+  StandardFonts,
+  concatTransformationMatrix,
+  degrees,
+  popGraphicsState,
+  pushGraphicsState,
+} from "@cantoo/pdf-lib";
 import { jpegOrientation, orientationMatrix, pngPixels } from "./exif.js";
 import { t } from "./messages.js";
 import { stripScripts } from "./pdf-clean.js";
@@ -22,8 +34,8 @@ const isEncryptedError = (err) => err?.name === "EncryptedPDFError" || /encrypte
 
 function friendlyPdfError(err) {
   if (err instanceof UserError) return err;
+  if (isEncryptedError(err)) return new UserError(t.pdfEncrypted); // Esperable: no es un fallo.
   console.error(err);
-  if (isEncryptedError(err)) return new UserError(t.pdfEncrypted);
   if (err instanceof RangeError) return new UserError(t.outOfMemory);
   return new UserError(t.pdfDamaged);
 }
@@ -120,17 +132,103 @@ export function pageOrder(text, pageCount) {
   return parseRanges(text, pageCount)?.flat() ?? null;
 }
 
-/** Reordena, quita, repite o gira páginas. Un PDF por archivo. */
-export async function organizePdf(file, { order, rotate = 0 }, { onProgress = () => {} } = {}) {
+const isQuarterTurn = (value) => [0, 90, 180, 270].includes(value);
+
+/** Reordena, quita, repite o gira páginas: `pages` es [{ page, rotate }] en el orden final. Un PDF por archivo. */
+export async function organizePdf(file, { pages }, { onProgress = () => {} } = {}) {
   const source = await openWithPdfLib(file);
-  const pages = pageOrder(order, source.getPageCount());
-  if (!pages) throw new UserError(t.rangesInvalid(source.getPageCount()));
+  const count = source.getPageCount();
+  const valid = pages?.length > 0 && pages.every(({ page, rotate }) => Number.isInteger(page) && page >= 1 && page <= count && isQuarterTurn(rotate));
+  if (!valid) throw new UserError(t.rangesInvalid(count));
   onProgress(10, t.processing);
   try {
     const output = await PDFDocument.create();
-    const copies = await copyPagesTo(output, source, pages.map((number) => number - 1));
-    if (rotate) for (const page of copies) page.setRotation(degrees((page.getRotation().angle + rotate) % 360));
+    const copies = await copyPagesTo(output, source, pages.map(({ page }) => page - 1));
+    copies.forEach((copy, index) => {
+      if (pages[index].rotate) copy.setRotation(degrees((copy.getRotation().angle + pages[index].rotate) % 360));
+    });
     return { name: `${baseName(file.name)}-${t.organizedSuffix}.pdf`, blob: pdfBlob(await output.save()) };
+  } catch (err) {
+    throw friendlyPdfError(err);
+  }
+}
+
+/**
+ * Dónde dibujar el número para que se vea derecho, aunque la página tenga /Rotate o una CropBox desplazada.
+ * `box` es la CropBox; `rotation`, los grados que el visor gira la página en sentido horario.
+ */
+export function numberPlacement(box, rotation, position, textWidth, size) {
+  const turn = (((Math.round(rotation / 90) * 90) % 360) + 360) % 360;
+  const sideways = turn % 180 !== 0;
+  const width = sideways ? box.height : box.width; // Tamaño tal como se ve.
+  const height = sideways ? box.width : box.height;
+  const margin = size * 2;
+  const vx = position === "bottom-center" ? (width - textWidth) / 2 : width - margin - textWidth;
+  const vy = position === "top-right" ? height - margin - size : margin;
+  const [x, y] = { 0: [vx, vy], 90: [box.width - vy, vx], 180: [box.width - vx, box.height - vy], 270: [vy, box.height - vx] }[turn];
+  return { x: box.x + x, y: box.y + y, rotate: turn };
+}
+
+/** Agrega el número de página a cada página, empezando en `start`. Marcadores y formularios se conservan. */
+export async function numberPages(file, { position = "bottom-center", start = 1 }, { onProgress = () => {} } = {}) {
+  const doc = await openWithPdfLib(file);
+  const first = Number.isInteger(start) && start >= 0 ? start : 1;
+  try {
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const pages = doc.getPages();
+    for (const [index, page] of pages.entries()) {
+      if (index % 50 === 0) onProgress(Math.round((index / pages.length) * 90), t.processing);
+      const text = String(first + index);
+      const box = page.getCropBox();
+      const size = Math.min(24, Math.max(8, Math.min(box.width, box.height) / 50));
+      const { x, y, rotate } = numberPlacement(box, page.getRotation().angle, position, font.widthOfTextAtSize(text, size), size);
+      page.drawText(text, { x, y, size, font, rotate: degrees(rotate) });
+    }
+    onProgress(95, t.processing);
+    return { name: `${baseName(file.name)}-${t.numberedSuffix}.pdf`, blob: pdfBlob(await doc.save({ useObjectStreams: true })) };
+  } catch (err) {
+    throw friendlyPdfError(err);
+  }
+}
+
+/** Pide la contraseña para abrir el PDF. El archivo se guarda tal cual: marcadores y formularios se conservan. */
+export async function protectPdf(file, { password }) {
+  if (!password) throw new UserError(t.passwordMissing);
+  const doc = await openWithPdfLib(file);
+  try {
+    doc.encrypt({ userPassword: password, ownerPassword: password });
+    return { name: `${baseName(file.name)}-${t.protectedSuffix}.pdf`, blob: pdfBlob(await doc.save({ useObjectStreams: true })) };
+  } catch (err) {
+    if (/PDF\/A/.test(err?.message ?? "")) throw new UserError(t.pdfaCannotEncrypt);
+    throw friendlyPdfError(err);
+  }
+}
+
+const TYPE = PDFName.of("Type");
+const XREF = PDFName.of("XRef");
+const isEncryptionDict = (dict) => dict?.get(PDFName.of("Filter")) === PDFName.of("Standard") && dict.has(PDFName.of("O"));
+
+/** Quita la contraseña o las restricciones. Vacía, sirve para los PDF que abren sin contraseña pero no dejan imprimir o copiar. */
+export async function unlockPdf(file, { password = "" }) {
+  let doc;
+  try {
+    doc = await PDFDocument.load(await file.arrayBuffer(), { password });
+  } catch (err) {
+    // pdf-lib responde "Password incorrect" o "NEEDS PASSWORD".
+    if (/password/i.test(err?.message ?? "")) throw new UserError(password ? t.pdfWrongPassword : t.pdfNeedsPassword);
+    throw friendlyPdfError(err);
+  }
+  try {
+    // pdf-lib quita /Encrypt del tráiler, pero deja el diccionario de cifrado y el xref viejo: al guardar, el archivo seguiría marcado como cifrado.
+    let encrypted = false;
+    for (const [ref, object] of doc.context.enumerateIndirectObjects()) {
+      const dict = object instanceof PDFStream ? object.dict : object instanceof PDFDict ? object : null;
+      if (isEncryptionDict(dict)) encrypted = true;
+      if (isEncryptionDict(dict) || dict?.get(TYPE) === XREF) doc.context.delete(ref);
+    }
+    const name = `${baseName(file.name)}-${t.unlockedSuffix}.pdf`;
+    if (!encrypted) return { name, blob: new Blob([file], { type: "application/pdf" }), note: t.pdfNotLocked };
+    return { name, blob: pdfBlob(await doc.save({ useObjectStreams: true })) };
   } catch (err) {
     throw friendlyPdfError(err);
   }

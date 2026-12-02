@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PDFDocument, PDFName } from "@cantoo/pdf-lib";
-import { canRecompress, describeImage, organizePdf, pageOrder, targetSize } from "../src/scripts/pdf-edit.js";
+import { PDFDocument, PDFName, degrees } from "@cantoo/pdf-lib";
+import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
+import { canRecompress, describeImage, numberPages, numberPlacement, organizePdf, pageOrder, protectPdf, targetSize, unlockPdf } from "../src/scripts/pdf-edit.js";
 
 /** PDF de prueba: cada página tiene un ancho distinto (100, 200, 300…) para reconocerla después. */
 async function samplePdf(pages) {
@@ -17,16 +18,97 @@ test("el orden de páginas acepta rangos, repetidos y vacío", () => {
   assert.equal(pageOrder("4", 3), null);
 });
 
-test("organizar reordena, quita y gira las páginas", async () => {
-  const result = await organizePdf(await samplePdf(4), { order: "3, 1", rotate: 90 });
+test("organizar reordena, quita y gira cada página por separado", async () => {
+  const result = await organizePdf(await samplePdf(4), { pages: [{ page: 3, rotate: 90 }, { page: 1, rotate: 0 }, { page: 3, rotate: 180 }] });
   assert.equal(result.name, "muestra-organizado.pdf");
   const doc = await PDFDocument.load(await result.blob.arrayBuffer());
-  assert.deepEqual(doc.getPages().map((page) => page.getWidth()), [300, 100]);
-  assert.deepEqual(doc.getPages().map((page) => page.getRotation().angle), [90, 90]);
+  assert.deepEqual(doc.getPages().map((page) => page.getWidth()), [300, 100, 300]);
+  assert.deepEqual(doc.getPages().map((page) => page.getRotation().angle), [90, 0, 180]);
 });
 
-test("organizar rechaza páginas que no existen", async () => {
-  await assert.rejects(organizePdf(await samplePdf(2), { order: "5" }), /2 páginas/);
+test("organizar rechaza páginas que no existen, giros raros y listas vacías", async () => {
+  const pdf = await samplePdf(2);
+  await assert.rejects(organizePdf(pdf, { pages: [{ page: 5, rotate: 0 }] }), /2 páginas/);
+  await assert.rejects(organizePdf(pdf, { pages: [{ page: 1, rotate: 45 }] }), /2 páginas/);
+  await assert.rejects(organizePdf(pdf, { pages: [] }), /2 páginas/);
+});
+
+test("el número de página queda derecho y dentro de la parte visible", () => {
+  const box = { x: 50, y: 100, width: 600, height: 800 };
+  // Sin girar: abajo al centro, a 2 × tamaño del borde de la CropBox.
+  assert.deepEqual(numberPlacement(box, 0, "bottom-center", 20, 10), { x: 50 + 290, y: 100 + 20, rotate: 0 });
+  // Girada 90°: se ve apaisada (800 × 600). Abajo a la derecha de lo que se ve es arriba a la derecha de la página.
+  assert.deepEqual(numberPlacement(box, 90, "bottom-right", 20, 10), { x: 50 + 580, y: 100 + 760, rotate: 90 });
+  assert.deepEqual(numberPlacement(box, 180, "bottom-center", 20, 10), { x: 50 + 310, y: 100 + 780, rotate: 180 });
+  assert.deepEqual(numberPlacement(box, -90, "top-right", 20, 10), { x: 50 + 570, y: 100 + 40, rotate: 270 });
+});
+
+test("numerar agrega un número por página y conserva el formulario", async () => {
+  const doc = await PDFDocument.create();
+  doc.addPage([600, 800]);
+  doc.addPage([600, 800]).setRotation(degrees(90));
+  doc.getForm().createTextField("nombre").addToPage(doc.getPage(0), { x: 10, y: 10 });
+  const result = await numberPages(new File([await doc.save()], "doc.pdf"), { position: "bottom-right", start: 5 });
+  assert.equal(result.name, "doc-numerado.pdf");
+  const pdf = await getDocument({ data: new Uint8Array(await result.blob.arrayBuffer()), verbosity: 0 }).promise;
+  const texts = [];
+  for (let number = 1; number <= pdf.numPages; number++) texts.push((await (await pdf.getPage(number)).getTextContent()).items.map((item) => item.str).join(""));
+  assert.deepEqual(texts, ["5", "6"]);
+  assert.equal((await PDFDocument.load(await result.blob.arrayBuffer())).getForm().getFields().length, 1);
+});
+
+/** PDF con texto y un campo de formulario, cifrado con las opciones dadas. */
+async function lockedPdf(options) {
+  const doc = await PDFDocument.create();
+  doc.addPage([200, 300]).drawText("Hola", { x: 20, y: 150 });
+  doc.getForm().createTextField("nombre").addToPage(doc.getPage(0), { x: 10, y: 10 });
+  if (options) doc.encrypt(options);
+  return new File([await doc.save()], "secreto.pdf", { type: "application/pdf" });
+}
+
+async function textOf(blob, password) {
+  const pdf = await getDocument({ data: new Uint8Array(await blob.arrayBuffer()), password, verbosity: 0 }).promise;
+  return (await (await pdf.getPage(1)).getTextContent()).items.map((item) => item.str).join("");
+}
+
+test("proteger pide la contraseña y desbloquear la quita sin perder nada", async () => {
+  const locked = await protectPdf(await lockedPdf(), { password: "clave 1" });
+  assert.equal(locked.name, "secreto-protegido.pdf");
+  await assert.rejects(textOf(locked.blob), { name: "PasswordException" });
+  assert.equal(await textOf(locked.blob, "clave 1"), "Hola");
+
+  await assert.rejects(unlockPdf(locked.blob, { password: "otra" }), /no es correcta/);
+  await assert.rejects(unlockPdf(locked.blob, { password: "" }), /pide contraseña/);
+  const open = await unlockPdf(Object.assign(locked.blob, { name: "secreto.pdf" }), { password: "clave 1" });
+  assert.equal(open.name, "secreto-desbloqueado.pdf");
+  assert.equal(await textOf(open.blob), "Hola");
+  const reopened = await PDFDocument.load(await open.blob.arrayBuffer());
+  assert.equal(reopened.getForm().getFields().length, 1);
+});
+
+test("desbloquear quita restricciones y acepta otros cifrados", async () => {
+  for (const options of [
+    { userPassword: "", ownerPassword: "dueño", permissions: { printing: false, copying: false } },
+    { userPassword: "abc", ownerPassword: "abc", algorithm: "AES-128" },
+    { userPassword: "abc", ownerPassword: "abc", algorithm: "RC4-128", allowWeakCryptography: true },
+  ]) {
+    const open = await unlockPdf(await lockedPdf(options), { password: options.userPassword });
+    assert.equal(open.note, undefined, options.algorithm);
+    assert.equal(await textOf(open.blob), "Hola", options.algorithm);
+    await PDFDocument.load(await open.blob.arrayBuffer());
+  }
+});
+
+test("desbloquear un PDF sin contraseña lo entrega sin cambios", async () => {
+  const plain = await lockedPdf();
+  const result = await unlockPdf(plain, { password: "" });
+  assert.match(result.note, /No tenía contraseña/);
+  assert.equal(result.blob.size, plain.size);
+});
+
+test("proteger exige contraseña y avisa si el PDF ya tiene una", async () => {
+  await assert.rejects(protectPdf(await lockedPdf(), { password: "" }), /Escribe una contraseña/);
+  await assert.rejects(protectPdf(await lockedPdf({ userPassword: "a", ownerPassword: "a" }), { password: "b" }), /Desbloquear/);
 });
 
 test("solo se recomprimen JPEG de 8 bits en RGB o gris, sin máscaras ni Decode", async () => {

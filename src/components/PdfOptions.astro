@@ -38,20 +38,55 @@ const text = ui[lang].pdfOptions;
   </div>
 
   <div id="organizeOptions" hidden>
-    <div class="field">
-      <label class="field-label" for="pdfOrder">{text.order}</label>
-      <input type="text" id="pdfOrder" inputmode="numeric" autocomplete="off" placeholder={text.orderPlaceholder} aria-describedby="orderHint" />
-      <p class="hint" id="orderHint" aria-live="polite">{text.orderHint}</p>
+    <!-- Con un solo PDF se ven sus páginas; con varios, el campo de texto se aplica a todos. -->
+    <div id="pageGridWrap" hidden>
+      <div class="grid-head">
+        <span class="field-label" id="pageGridLabel">{text.pages}</span>
+        <div class="grid-tools">
+          <button type="button" class="btn" id="btnPagesRotate">{text.rotateAll}</button>
+          <button type="button" class="btn" id="btnPagesReset">{text.reset}</button>
+        </div>
+      </div>
+      <p class="hint" id="pageGridHint">{text.pagesHint}</p>
+      <ol class="page-grid" id="pageGrid" aria-labelledby="pageGridLabel" aria-describedby="pageGridHint"></ol>
+      <p class="sr-only" id="pageGridStatus" role="status"></p>
     </div>
-    <div class="field dpi-field">
-      <label class="field-label" for="pdfRotate">{text.rotate}</label>
-      <select id="pdfRotate">
-        <option value="0" selected>{text.rotate0}</option>
-        <option value="90">{text.rotate90}</option>
-        <option value="180">{text.rotate180}</option>
-        <option value="270">{text.rotate270}</option>
-      </select>
+    <div id="orderFields">
+      <div class="field">
+        <label class="field-label" for="pdfOrder">{text.order}</label>
+        <input type="text" id="pdfOrder" inputmode="numeric" autocomplete="off" placeholder={text.orderPlaceholder} aria-describedby="orderHint" />
+        <p class="hint" id="orderHint" aria-live="polite">{text.orderHint}</p>
+      </div>
+      <div class="field dpi-field">
+        <label class="field-label" for="pdfRotate">{text.rotate}</label>
+        <select id="pdfRotate">
+          <option value="0" selected>{text.rotate0}</option>
+          <option value="90">{text.rotate90}</option>
+          <option value="180">{text.rotate180}</option>
+          <option value="270">{text.rotate270}</option>
+        </select>
+      </div>
     </div>
+    <template id="pageThumbTemplate">
+      <li class="page-thumb" draggable="true">
+        <div class="thumb-frame"><canvas aria-hidden="true"></canvas></div>
+        <span class="thumb-number" data-field="page"></span>
+        <div class="thumb-actions">
+          <button type="button" class="thumb-btn" data-action="before">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"></path></svg>
+          </button>
+          <button type="button" class="thumb-btn" data-action="after">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg>
+          </button>
+          <button type="button" class="thumb-btn" data-action="rotate">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"></path></svg>
+          </button>
+          <button type="button" class="thumb-btn" data-action="remove">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+          </button>
+        </div>
+      </li>
+    </template>
   </div>
 
   <div class="field" id="compressOptions" hidden>
@@ -62,6 +97,39 @@ const text = ui[lang].pdfOptions;
       <option value="high">{text.compressHigh}</option>
     </select>
     <p class="hint" id="compressHint">{text.compressHint}</p>
+  </div>
+
+  <div id="numberOptions" hidden>
+    <div class="field">
+      <label class="field-label" for="pdfNumberPosition">{text.numberPosition}</label>
+      <select id="pdfNumberPosition">
+        <option value="bottom-center" selected>{text.positionBottomCenter}</option>
+        <option value="bottom-right">{text.positionBottomRight}</option>
+        <option value="top-right">{text.positionTopRight}</option>
+      </select>
+    </div>
+    <div class="field dpi-field">
+      <label class="field-label" for="pdfNumberStart">{text.numberStart}</label>
+      <input type="number" id="pdfNumberStart" min="0" max="99999" step="1" value="1" inputmode="numeric" />
+    </div>
+  </div>
+
+  <div id="protectOptions" hidden>
+    <div class="field">
+      <label class="field-label" for="pdfPassword">{text.password}</label>
+      <input type="password" id="pdfPassword" autocomplete="new-password" />
+    </div>
+    <div class="field dpi-field">
+      <label class="field-label" for="pdfPasswordRepeat">{text.passwordRepeat}</label>
+      <input type="password" id="pdfPasswordRepeat" autocomplete="new-password" aria-describedby="passwordHint" />
+      <p class="hint" id="passwordHint" aria-live="polite">{text.passwordHint}</p>
+    </div>
+  </div>
+
+  <div class="field" id="unlockOptions" hidden>
+    <label class="field-label" for="pdfUnlockPassword">{text.unlockPassword}</label>
+    <input type="password" id="pdfUnlockPassword" autocomplete="off" aria-describedby="unlockHint" />
+    <p class="hint" id="unlockHint">{text.unlockHint}</p>
   </div>
 </section>
 
@@ -83,11 +151,150 @@ const text = ui[lang].pdfOptions;
     font-size: 0.875rem;
   }
 
-  input[aria-invalid='true'] {
+  input[aria-invalid='true'],
+  input:invalid {
     border-color: var(--warning);
   }
 
   input[aria-invalid='true'] + .hint {
     color: var(--warning);
+  }
+
+  .grid-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .grid-tools {
+    display: flex;
+    gap: 8px;
+  }
+
+  #pageGridHint {
+    margin-top: 6px;
+  }
+</style>
+
+<!-- Global: las miniaturas se crean en el navegador a partir del template. -->
+<style is:global>
+  .page-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+    gap: 12px;
+    margin-top: 16px;
+    padding: 0;
+    list-style: none;
+  }
+
+  .page-thumb {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface-raised);
+    /* Con cientos de páginas, las que no se ven no se dibujan. */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 260px;
+  }
+
+  @media (pointer: fine) {
+    .page-thumb {
+      cursor: grab;
+    }
+  }
+
+  .page-thumb.is-dragging {
+    opacity: 0.4;
+  }
+
+  /* Marca dónde caerá la página arrastrada. */
+  .page-thumb[data-drop]::after {
+    content: '';
+    position: absolute;
+    inset-block: 8px;
+    inline-size: 3px;
+    border-radius: 2px;
+    background: var(--red);
+  }
+
+  .page-thumb[data-drop='before']::after {
+    inset-inline-start: 2px;
+  }
+
+  .page-thumb[data-drop='after']::after {
+    inset-inline-end: 2px;
+  }
+
+  .thumb-frame {
+    position: relative;
+    aspect-ratio: 1;
+  }
+
+  /* Cuadrado con la página contenida: al girarla 90° sigue cabiendo. */
+  .thumb-frame canvas {
+    position: absolute;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    object-fit: contain;
+    rotate: calc(var(--turns, 0) * 90deg);
+    transition: rotate 0.2s var(--ease);
+  }
+
+  .page-thumb:not(.is-drawn) canvas {
+    visibility: hidden;
+  }
+
+  .thumb-number {
+    color: var(--muted);
+    font-size: 0.8125rem;
+    text-align: center;
+  }
+
+  .thumb-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+  }
+
+  .thumb-btn {
+    display: grid;
+    place-items: center;
+    min-block-size: 44px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: transparent;
+    transition: background-color 0.15s, border-color 0.15s;
+  }
+
+  .thumb-btn:hover:not(:disabled) {
+    border-color: var(--line-strong);
+    background: var(--surface);
+  }
+
+  .thumb-btn:disabled {
+    opacity: 0.35;
+  }
+
+  .thumb-btn svg {
+    inline-size: 20px;
+    block-size: 20px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .thumb-frame canvas {
+      transition: none;
+    }
   }
 </style>
