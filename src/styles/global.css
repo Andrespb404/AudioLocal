@@ -700,7 +700,7 @@ body.drag-over:not([data-state="empty"]):lang(en)::after {
 }
 
 .field select,
-.field input[type="text"] {
+.field input:is([type="text"], [type="password"], [type="number"]) {
   width: 100%;
   min-height: 44px;
   padding: 0 10px;
@@ -711,7 +711,7 @@ body.drag-over:not([data-state="empty"]):lang(en)::after {
 }
 
 .field select:hover:not(:disabled),
-.field input[type="text"]:hover {
+.field input:is([type="text"], [type="password"], [type="number"]):hover {
   border-color: var(--muted);
 }
 

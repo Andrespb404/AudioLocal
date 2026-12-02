@@ -63,6 +63,39 @@ const text = ui[lang].pdfOptions;
     </select>
     <p class="hint" id="compressHint">{text.compressHint}</p>
   </div>
+
+  <div id="numberOptions" hidden>
+    <div class="field">
+      <label class="field-label" for="pdfNumberPosition">{text.numberPosition}</label>
+      <select id="pdfNumberPosition">
+        <option value="bottom-center" selected>{text.positionBottomCenter}</option>
+        <option value="bottom-right">{text.positionBottomRight}</option>
+        <option value="top-right">{text.positionTopRight}</option>
+      </select>
+    </div>
+    <div class="field dpi-field">
+      <label class="field-label" for="pdfNumberStart">{text.numberStart}</label>
+      <input type="number" id="pdfNumberStart" min="0" max="99999" step="1" value="1" inputmode="numeric" />
+    </div>
+  </div>
+
+  <div id="protectOptions" hidden>
+    <div class="field">
+      <label class="field-label" for="pdfPassword">{text.password}</label>
+      <input type="password" id="pdfPassword" autocomplete="new-password" />
+    </div>
+    <div class="field dpi-field">
+      <label class="field-label" for="pdfPasswordRepeat">{text.passwordRepeat}</label>
+      <input type="password" id="pdfPasswordRepeat" autocomplete="new-password" aria-describedby="passwordHint" />
+      <p class="hint" id="passwordHint" aria-live="polite">{text.passwordHint}</p>
+    </div>
+  </div>
+
+  <div class="field" id="unlockOptions" hidden>
+    <label class="field-label" for="pdfUnlockPassword">{text.unlockPassword}</label>
+    <input type="password" id="pdfUnlockPassword" autocomplete="off" aria-describedby="unlockHint" />
+    <p class="hint" id="unlockHint">{text.unlockHint}</p>
+  </div>
 </section>
 
 <style>
@@ -83,7 +116,8 @@ const text = ui[lang].pdfOptions;
     font-size: 0.875rem;
   }
 
-  input[aria-invalid='true'] {
+  input[aria-invalid='true'],
+  input:invalid {
     border-color: var(--warning);
   }
 

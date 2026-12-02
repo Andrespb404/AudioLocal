@@ -2,7 +2,7 @@
 import * as edit from "./pdf-edit.js";
 import { UserError } from "./shared-ui.js";
 
-const OPERATIONS = ["splitPdf", "mergePdfs", "imagesToPdf", "organizePdf", "compressPdf"];
+const OPERATIONS = ["splitPdf", "mergePdfs", "imagesToPdf", "organizePdf", "compressPdf", "numberPages", "protectPdf", "unlockPdf"];
 
 self.onmessage = async ({ data: { op, args } }) => {
   const report = {

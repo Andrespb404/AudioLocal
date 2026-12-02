@@ -1,11 +1,11 @@
 // Operaciones de PDF en el navegador: pdf.js dibuja las páginas aquí, y pdf-lib crea los archivos nuevos en un worker.
 import { GlobalWorkerOptions, PasswordException, getDocument } from "pdfjs-dist/build/pdf.min.mjs";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-import { baseName } from "./pdf-edit.js";
+import { baseName, pageOrder } from "./pdf-edit.js";
 import { t } from "./messages.js";
 import { UserError } from "./shared-ui.js";
 
-export { baseName };
+export { baseName, pageOrder };
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -15,8 +15,8 @@ const isEncryptedError = (err) => err instanceof PasswordException || err?.name 
 
 function friendlyPdfError(err) {
   if (err instanceof UserError) return err;
+  if (isEncryptedError(err)) return new UserError(t.pdfEncrypted); // Esperable: no es un fallo.
   console.error(err);
-  if (isEncryptedError(err)) return new UserError(t.pdfEncrypted);
   if (err instanceof RangeError) return new UserError(t.outOfMemory);
   return new UserError(t.pdfDamaged);
 }
@@ -39,10 +39,18 @@ async function openWithPdfJs(file) {
   }
 }
 
-export async function pageCount(file) {
-  const pdf = await openWithPdfJs(file);
+/** Páginas y si tiene contraseña o restricciones. Uno con contraseña de apertura no se puede contar: pages es null. */
+export async function inspectPdf(file) {
+  let pdf;
   try {
-    return pdf.numPages;
+    pdf = await openWithPdfJs(file);
+  } catch (err) {
+    if (err instanceof UserError && err.message === t.pdfEncrypted) return { pages: null, encrypted: true };
+    throw err;
+  }
+  try {
+    // Sin cifrado no hay permisos: uno que abre sin contraseña pero tiene restricciones también cuenta como cifrado.
+    return { pages: pdf.numPages, encrypted: (await pdf.getPermissions()) !== null };
   } finally {
     await pdf.loadingTask.destroy();
   }
@@ -131,3 +139,9 @@ export const imagesToPdf = (files, report) => inWorker("imagesToPdf", [files], r
 export const organizePdf = (file, settings, report) => inWorker("organizePdf", [file, settings], report);
 /** Recomprime las fotos del PDF. Devuelve { name, blob, before, note? }. */
 export const compressPdf = (file, settings, report) => inWorker("compressPdf", [file, settings], report);
+/** Agrega el número de cada página. Devuelve { name, blob }. */
+export const numberPages = (file, settings, report) => inWorker("numberPages", [file, settings], report);
+/** Pide una contraseña para abrir el PDF. Devuelve { name, blob }. */
+export const protectPdf = (file, settings, report) => inWorker("protectPdf", [file, settings], report);
+/** Quita la contraseña o las restricciones. Devuelve { name, blob, note? }. */
+export const unlockPdf = (file, settings, report) => inWorker("unlockPdf", [file, settings], report);

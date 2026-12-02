@@ -1,7 +1,7 @@
 // Interfaz de la herramienta de PDF. Reutiliza la cola y las filas de las demás herramientas.
 import { formatBytes } from "./audio.js";
 import { t } from "./messages.js";
-import { baseName, compressPdf, imagesToPdf, mergePdfs, organizePdf, pageCount, pdfToImages, splitPdf } from "./pdf.js";
+import { baseName, compressPdf, imagesToPdf, inspectPdf, mergePdfs, numberPages, organizePdf, pageOrder, pdfToImages, protectPdf, splitPdf, unlockPdf } from "./pdf.js";
 import { STATUS, conversionLabel, countByStatus, createItem, errorSummary, hasUnsavedResults, requeue, runQueue, uniqueName } from "./queue.js";
 import { parseRanges } from "./ranges.js";
 import { $, UserError, ZIP_MAX_BYTES, animateRowOut, bindFilePicker, saveFile, setRowButton, setText, showToast, zipBlobs } from "./shared-ui.js";
@@ -16,7 +16,12 @@ const MODES = {
   split: { accept: ".pdf,application/pdf", ordered: false, kind: "pdf" },
   organize: { accept: ".pdf,application/pdf", ordered: false, kind: "pdf" },
   compress: { accept: ".pdf,application/pdf", ordered: false, kind: "pdf" },
+  number: { accept: ".pdf,application/pdf", ordered: false, kind: "pdf" },
+  protect: { accept: ".pdf,application/pdf", ordered: false, kind: "pdf" },
+  unlock: { accept: ".pdf,application/pdf", ordered: false, kind: "pdf" },
 };
+// Modos con su propio panel de opciones (id `${modo}Options`).
+const OPTION_PANELS = ["split", "organize", "compress", "number", "protect", "unlock"];
 
 const modeRadios = [...document.querySelectorAll('input[name="pdfMode"]')];
 const imageFormatRadios = [...document.querySelectorAll('input[name="imageFormat"]')];
@@ -27,6 +32,11 @@ const orderInput = $("pdfOrder");
 const orderHintText = $("orderHint").textContent;
 // Campo de páginas de cada modo que lo usa: se valida al escribir, antes de convertir.
 const PAGE_FIELDS = { split: [rangesInput, "rangesHint", rangesHintText], organize: [orderInput, "orderHint", orderHintText] };
+const numberStart = $("pdfNumberStart");
+const password = $("pdfPassword");
+const passwordRepeat = $("pdfPasswordRepeat");
+const passwordHintText = $("passwordHint").textContent;
+const unlockPassword = $("pdfUnlockPassword");
 const queueList = $("queueList");
 const rowTemplate = $("queueRowTemplate");
 const btnConvert = $("btnConvert");
@@ -67,7 +77,7 @@ function rowMeta(item) {
     const size = before ? `${formatBytes(blob.size)} (${t.before(formatBytes(before))})` : formatBytes(blob.size);
     return [`${t.filesCreated(count)} · ${size}`, note].filter(Boolean).join(" · ");
   }
-  return item.meta?.pages ? `${t.pagesCount(item.meta.pages)} · ${size}` : size;
+  return [item.meta?.pages && t.pagesCount(item.meta.pages), item.meta?.encrypted && t.pdfLocked, size].filter(Boolean).join(" · ");
 }
 
 function createRow(item, order = 0) {
@@ -137,9 +147,7 @@ function updateState() {
   const currentModeName = currentMode();
   $("optionsSection").hidden = state !== "queue" || running || ["from-images", "merge"].includes(currentModeName);
   $("imageOptions").hidden = currentModeName !== "to-images";
-  $("splitOptions").hidden = currentModeName !== "split";
-  $("organizeOptions").hidden = currentModeName !== "organize";
-  $("compressOptions").hidden = currentModeName !== "compress";
+  for (const panel of OPTION_PANELS) $(`${panel}Options`).hidden = currentModeName !== panel;
 
   btnConvert.hidden = running || state === "done";
   const needsTwo = currentModeName === "merge" && counts.pending === 1;
@@ -150,7 +158,13 @@ function updateState() {
     setText($(hintId), bad ? t.rangesInvalid(bad.meta.pages) : hintText);
     badRanges ||= bad;
   }
-  btnConvert.disabled = counts.pending === 0 || needsTwo || Boolean(badRanges);
+  const mismatch = Boolean(passwordRepeat.value) && password.value !== passwordRepeat.value;
+  passwordRepeat.setAttribute("aria-invalid", String(mismatch));
+  setText($("passwordHint"), mismatch ? t.passwordMismatch : passwordHintText);
+  const badOptions =
+    (currentModeName === "protect" && (!password.value || password.value !== passwordRepeat.value)) ||
+    (currentModeName === "number" && (!numberStart.value || !numberStart.checkValidity()));
+  btnConvert.disabled = counts.pending === 0 || needsTwo || Boolean(badRanges) || badOptions;
   setText(btnConvert, needsTwo ? t.needTwo : counts.pending === 0 && counts.analyzing ? t.analyzing : t.pdfActions[currentModeName]);
   btnCancel.hidden = !running;
 
@@ -179,11 +193,21 @@ function updateState() {
   $("statusEq").hidden = !(running || counts.analyzing);
 }
 
+/**
+ * Un PDF con contraseña o restricciones sirve para Desbloquear, y para PDF a imagen si abre sin contraseña (pdf.js lo dibuja igual).
+ * En los demás modos queda en error, pero no se borra al cambiar de modo.
+ */
+function applyLock(item) {
+  const usable = currentMode() === "unlock" || (currentMode() === "to-images" && item.meta.pages !== null);
+  if (usable) Object.assign(item, { status: STATUS.PENDING, error: null });
+  else Object.assign(item, { status: STATUS.ERROR, error: t.pdfEncrypted, retryable: false });
+}
+
 async function analyze(item) {
   if (!items.includes(item)) return;
   try {
-    const pages = await pageCount(item.file);
-    Object.assign(item, { status: STATUS.PENDING, meta: { pages } });
+    Object.assign(item, { status: STATUS.PENDING, meta: await inspectPdf(item.file) });
+    if (item.meta.encrypted) applyLock(item);
   } catch (err) {
     if (!(err instanceof UserError)) console.error(err);
     Object.assign(item, { status: STATUS.ERROR, error: err instanceof UserError ? err.message : t.pdfDamaged });
@@ -248,8 +272,21 @@ function settingsFor(name) {
   if (name === "to-images") return { format: imageFormatRadios.find((radio) => radio.checked).value, dpi: Number(dpiSelect.value) };
   if (name === "organize") return { order: orderInput.value, rotate: Number($("pdfRotate").value) };
   if (name === "compress") return { level: $("pdfCompress").value };
+  if (name === "number") return { position: $("pdfNumberPosition").value, start: numberStart.valueAsNumber };
+  if (name === "protect") return { password: password.value };
+  if (name === "unlock") return { password: unlockPassword.value };
   return { ranges: rangesInput.value };
 }
+
+/** Páginas de salida de Organizar: [{ page, rotate }] a partir del campo de texto y el giro general. */
+function organizePages(item, { order, rotate }) {
+  const pages = pageOrder(order, item.meta.pages);
+  if (!pages) throw new UserError(t.rangesInvalid(item.meta.pages));
+  return pages.map((page) => ({ page, rotate }));
+}
+
+// Operaciones que devuelven un solo PDF por archivo.
+const SINGLE_OUTPUT = { compress: compressPdf, number: numberPages, protect: protectPdf, unlock: unlockPdf };
 
 async function perFile(name, signal) {
   const settings = settingsFor(name);
@@ -266,8 +303,8 @@ async function perFile(name, signal) {
       };
       let outputs;
       if (name === "to-images") outputs = await pdfToImages(item.file, settings, report);
-      else if (name === "organize") outputs = [await organizePdf(item.file, settings, report)];
-      else if (name === "compress") outputs = [await compressPdf(item.file, settings, report)];
+      else if (name === "organize") outputs = [await organizePdf(item.file, { pages: organizePages(item, settings) }, report)];
+      else if (SINGLE_OUTPUT[name]) outputs = [await SINGLE_OUTPUT[name](item.file, settings, report)];
       else {
         const ranges = parseRanges(settings.ranges, item.meta.pages);
         if (!ranges) throw new UserError(t.rangesInvalid(item.meta.pages));
@@ -427,7 +464,10 @@ function changeMode() {
   let newlyParked = 0;
   [...items].forEach((item) => {
     const invalid = validate(item.file);
-    if (invalid || item.status === STATUS.ERROR) {
+    if (!invalid && item.meta?.encrypted) {
+      if (item.status === STATUS.DONE) requeue(item);
+      applyLock(item);
+    } else if (invalid || item.status === STATUS.ERROR) {
       if (invalid) {
         parked.push(item.file);
         newlyParked++;
@@ -483,6 +523,7 @@ imageFormatRadios.forEach((radio) => radio.addEventListener("change", saveSettin
 dpiSelect.addEventListener("change", saveSettings);
 rangesInput.addEventListener("input", updateState);
 orderInput.addEventListener("input", updateState);
+[numberStart, password, passwordRepeat].forEach((input) => input.addEventListener("input", updateState));
 btnConvert.addEventListener("click", start);
 // Cancelar aparece bajo el cursor al convertir: el segundo clic de un doble clic no debe cancelar.
 btnCancel.addEventListener("click", (event) => {
