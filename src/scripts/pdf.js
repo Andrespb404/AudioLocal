@@ -21,7 +21,8 @@ function friendlyPdfError(err) {
   return new UserError(t.pdfDamaged);
 }
 
-async function openWithPdfJs(file) {
+/** Abre el PDF con pdf.js. Quien lo abre debe cerrarlo con `pdf.loadingTask.destroy()`. */
+export async function openWithPdfJs(file) {
   let task;
   try {
     task = getDocument({
@@ -93,6 +94,23 @@ export async function pdfToImages(file, { format, dpi }, { onProgress = () => {}
     throw friendlyPdfError(err);
   } finally {
     await pdf.loadingTask.destroy();
+  }
+}
+
+// Lado mayor en píxeles reales: nítido a unos 100 px en pantallas 2x, y 300 miniaturas ocupan unos 30 MB.
+const THUMB_PIXELS = 200;
+
+/** Dibuja una página pequeña en el lienzo, con su propio giro. */
+export async function renderThumb(pdf, number, canvas) {
+  const page = await pdf.getPage(number);
+  try {
+    const natural = page.getViewport({ scale: 1 });
+    const viewport = page.getViewport({ scale: THUMB_PIXELS / Math.max(natural.width, natural.height) });
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    await page.render({ canvas, canvasContext: canvas.getContext("2d"), viewport, background: "rgb(255,255,255)" }).promise;
+  } finally {
+    page.cleanup();
   }
 }
 

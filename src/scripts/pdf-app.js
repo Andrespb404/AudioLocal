@@ -1,7 +1,22 @@
 // Interfaz de la herramienta de PDF. Reutiliza la cola y las filas de las demás herramientas.
 import { formatBytes } from "./audio.js";
 import { t } from "./messages.js";
-import { baseName, compressPdf, imagesToPdf, inspectPdf, mergePdfs, numberPages, organizePdf, pageOrder, pdfToImages, protectPdf, splitPdf, unlockPdf } from "./pdf.js";
+import {
+  baseName,
+  compressPdf,
+  imagesToPdf,
+  inspectPdf,
+  mergePdfs,
+  numberPages,
+  openWithPdfJs,
+  organizePdf,
+  pageOrder,
+  pdfToImages,
+  protectPdf,
+  renderThumb,
+  splitPdf,
+  unlockPdf,
+} from "./pdf.js";
 import { STATUS, conversionLabel, countByStatus, createItem, errorSummary, hasUnsavedResults, requeue, runQueue, uniqueName } from "./queue.js";
 import { parseRanges } from "./ranges.js";
 import { $, UserError, ZIP_MAX_BYTES, animateRowOut, bindFilePicker, saveFile, setRowButton, setText, showToast, zipBlobs } from "./shared-ui.js";
@@ -37,6 +52,10 @@ const password = $("pdfPassword");
 const passwordRepeat = $("pdfPasswordRepeat");
 const passwordHintText = $("passwordHint").textContent;
 const unlockPassword = $("pdfUnlockPassword");
+const pageGrid = $("pageGrid");
+const thumbTemplate = $("pageThumbTemplate");
+// shortcut: con más páginas se usa el campo de texto; para miles de miniaturas habría que virtualizar la lista.
+const MAX_THUMBS = 500;
 const queueList = $("queueList");
 const rowTemplate = $("queueRowTemplate");
 const btnConvert = $("btnConvert");
@@ -54,6 +73,9 @@ let combined = null; // Resultado único de "unir" e "imágenes a PDF": { blob, 
 let zipLabel = null;
 let zipLabelTimer = null;
 let parked = []; // Archivos que no sirven para el modo actual: vuelven si el usuario regresa a uno que los admita.
+let thumbs = null; // Miniaturas de Organizar: { item, pdf, observer, near, removed, closed, drawing }
+let announceTimer = null;
+let dragged = null;
 
 const currentMode = () => modeRadios.find((radio) => radio.checked).value;
 const mode = () => MODES[currentMode()];
@@ -148,12 +170,17 @@ function updateState() {
   $("optionsSection").hidden = state !== "queue" || running || ["from-images", "merge"].includes(currentModeName);
   $("imageOptions").hidden = currentModeName !== "to-images";
   for (const panel of OPTION_PANELS) $(`${panel}Options`).hidden = currentModeName !== panel;
+  syncThumbs();
+  $("pageGridWrap").hidden = !thumbs;
+  $("orderFields").hidden = Boolean(thumbs);
 
   btnConvert.hidden = running || state === "done";
   const needsTwo = currentModeName === "merge" && counts.pending === 1;
   let badRanges = null;
   for (const [mode, [input, hintId, hintText]] of Object.entries(PAGE_FIELDS)) {
-    const bad = currentModeName === mode && items.find((item) => item.status === STATUS.PENDING && !parseRanges(input.value, item.meta.pages));
+    // Con miniaturas, el campo de texto no se usa: lo que tenga escrito no debe bloquear Convertir.
+    const active = currentModeName === mode && !(mode === "organize" && thumbs);
+    const bad = active && items.find((item) => item.status === STATUS.PENDING && !parseRanges(input.value, item.meta.pages));
     input.setAttribute("aria-invalid", String(Boolean(bad)));
     setText($(hintId), bad ? t.rangesInvalid(bad.meta.pages) : hintText);
     badRanges ||= bad;
@@ -267,6 +294,157 @@ function moveUp(item) {
 
 const hasUnsaved = () => hasUnsavedResults(items.filter((item) => item.result)) || Boolean(combined && !combined.downloaded);
 
+// ==================== MINIATURAS DE ORGANIZAR ====================
+/** Con un solo PDF se ven sus páginas. Con varios, el campo de texto se aplica a todos. */
+function thumbsItem() {
+  const [item] = items;
+  const pages = item?.meta?.pages;
+  return currentMode() === "organize" && items.length === 1 && pages > 0 && pages <= MAX_THUMBS && !item.meta.encrypted ? item : null;
+}
+
+/** Abre o cierra las miniaturas según la lista. Se llama en cada cambio de estado, así que no hace nada si ya están bien. */
+function syncThumbs() {
+  const item = thumbsItem();
+  if (thumbs?.item === item) return;
+  if (thumbs) closeThumbs();
+  if (item) openThumbs(item);
+}
+
+function closeThumbs() {
+  thumbs.closed = true;
+  thumbs.observer.disconnect();
+  thumbs.pdf?.loadingTask.destroy();
+  pageGrid.replaceChildren();
+  thumbs = null;
+}
+
+function createThumb(page) {
+  const node = thumbTemplate.content.firstElementChild.cloneNode(true);
+  node.dataset.page = page;
+  setTurns(node, 0);
+  node.querySelector('[data-field="page"]').textContent = t.pageNumber(page);
+  for (const button of node.querySelectorAll("[data-action]")) {
+    const label = t.thumbActions[button.dataset.action](page);
+    button.setAttribute("aria-label", label);
+    button.title = label;
+  }
+  return node;
+}
+
+async function openThumbs(item) {
+  const state = { item, pdf: null, near: new Set(), removed: new Map(), closed: false, drawing: false };
+  thumbs = state;
+  const nodes = Array.from({ length: item.meta.pages }, (_, index) => createThumb(index + 1));
+  pageGrid.replaceChildren(...nodes);
+  updateThumbButtons();
+  // Se dibujan solo las que están cerca de la pantalla, una a la vez: al desplazarse rápido no se dibujan las que ya pasaron.
+  state.observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) state.near.add(entry.target);
+        else state.near.delete(entry.target);
+      }
+      drawThumbs(state);
+    },
+    { rootMargin: "400px 0px" },
+  );
+  nodes.forEach((node) => state.observer.observe(node));
+  try {
+    const pdf = await openWithPdfJs(item.file);
+    if (state.closed) return pdf.loadingTask.destroy();
+    state.pdf = pdf;
+    drawThumbs(state);
+  } catch {
+    // Sin vista previa quedan los números de página: el PDF se puede organizar igual.
+  }
+}
+
+async function drawThumbs(state) {
+  if (state.drawing || !state.pdf) return;
+  state.drawing = true;
+  while (state.near.size && !state.closed) {
+    const [node] = state.near;
+    state.near.delete(node);
+    state.observer.unobserve(node);
+    try {
+      await renderThumb(state.pdf, Number(node.dataset.page), node.querySelector("canvas"));
+      node.classList.add("is-drawn");
+    } catch (err) {
+      if (!state.closed) console.warn(err); // Al cerrar, el dibujo en curso falla a propósito.
+    }
+  }
+  state.drawing = false;
+}
+
+function setTurns(node, turns) {
+  node.dataset.turns = turns;
+  node.style.setProperty("--turns", turns); // Se acumula para que la animación siempre gire hacia la derecha.
+}
+
+const thumbRotation = (node) => (Number(node.dataset.turns) % 4) * 90;
+
+/** Páginas de salida en el orden de las miniaturas: el DOM es la fuente de verdad. */
+const thumbPages = () => [...pageGrid.children].map((node) => ({ page: Number(node.dataset.page), rotate: thumbRotation(node) }));
+
+function updateThumbButtons() {
+  const nodes = [...pageGrid.children];
+  nodes.forEach((node, index) => {
+    node.querySelector('[data-action="before"]').disabled = index === 0;
+    node.querySelector('[data-action="after"]').disabled = index === nodes.length - 1;
+    node.querySelector('[data-action="remove"]').disabled = nodes.length === 1; // Un PDF no puede quedar sin páginas.
+  });
+}
+
+/** Mueve el nodo existente, sin recrearlo, para no volver a dibujar la miniatura. */
+function moveThumb(node, reference) {
+  if (reference === node) return;
+  if (node.isConnected && "moveBefore" in pageGrid) pageGrid.moveBefore(node, reference);
+  else pageGrid.insertBefore(node, reference);
+}
+
+function announce(message) {
+  const status = $("pageGridStatus");
+  clearTimeout(announceTimer);
+  status.textContent = "";
+  // El lector anuncia primero el botón que recupera el foco; sin esta espera, taparía el mensaje.
+  announceTimer = setTimeout(() => (status.textContent = message), 500);
+}
+
+function announceMove(node) {
+  const nodes = [...pageGrid.children];
+  announce(t.pageMoved(node.dataset.page, nodes.indexOf(node) + 1, nodes.length));
+}
+
+function thumbAction(button) {
+  const node = button.closest("li");
+  const page = Number(node.dataset.page);
+  const action = button.dataset.action;
+  if (action === "rotate") {
+    setTurns(node, Number(node.dataset.turns) + 1);
+    return announce(t.pageRotated(page, thumbRotation(node)));
+  }
+  if (action === "remove") {
+    const next = node.nextElementSibling ?? node.previousElementSibling;
+    thumbs.removed.set(page, node);
+    node.remove();
+    updateThumbButtons();
+    const again = next.querySelector('[data-action="remove"]');
+    (again.disabled ? next.querySelector('[data-action="rotate"]') : again).focus();
+    return announce(t.pageRemoved(page, pageGrid.children.length));
+  }
+  moveThumb(node, action === "before" ? node.previousElementSibling : (node.nextElementSibling?.nextElementSibling ?? null));
+  updateThumbButtons();
+  node.scrollIntoView({ block: "nearest" });
+  // En el borde el botón usado se desactiva: el foco pasa al de la dirección contraria.
+  const other = node.querySelector(`[data-action="${action === "before" ? "after" : "before"}"]`);
+  (button.disabled ? other : button).focus({ preventScroll: true });
+  announceMove(node);
+}
+
+function clearDropMark() {
+  pageGrid.querySelector("[data-drop]")?.removeAttribute("data-drop");
+}
+
 // ==================== CONVERTIR ====================
 function settingsFor(name) {
   if (name === "to-images") return { format: imageFormatRadios.find((radio) => radio.checked).value, dpi: Number(dpiSelect.value) };
@@ -278,8 +456,9 @@ function settingsFor(name) {
   return { ranges: rangesInput.value };
 }
 
-/** Páginas de salida de Organizar: [{ page, rotate }] a partir del campo de texto y el giro general. */
+/** Páginas de salida de Organizar: [{ page, rotate }], de las miniaturas o del campo de texto y el giro general. */
 function organizePages(item, { order, rotate }) {
+  if (thumbs?.item === item) return thumbPages();
   const pages = pageOrder(order, item.meta.pages);
   if (!pages) throw new UserError(t.rangesInvalid(item.meta.pages));
   return pages.map((page) => ({ page, rotate }));
@@ -516,6 +695,54 @@ queueList.addEventListener("click", (event) => {
       break;
     }
   }
+});
+
+pageGrid.addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-action]");
+  if (button && !button.disabled) thumbAction(button);
+});
+$("btnPagesRotate").addEventListener("click", () => {
+  for (const node of pageGrid.children) setTurns(node, Number(node.dataset.turns) + 1);
+  announce(t.pagesRotated);
+});
+$("btnPagesReset").addEventListener("click", () => {
+  const nodes = [...pageGrid.children, ...thumbs.removed.values()].sort((a, b) => a.dataset.page - b.dataset.page);
+  thumbs.removed.clear();
+  for (const node of nodes) {
+    setTurns(node, 0);
+    moveThumb(node, null);
+  }
+  updateThumbButtons();
+  announce(t.pagesReset);
+});
+// shortcut: el arrastre nativo no funciona con el dedo en todos los navegadores; en el celular están los botones.
+pageGrid.addEventListener("dragstart", (event) => {
+  dragged = event.target.closest("li");
+  event.dataTransfer.effectAllowed = "move";
+  event.dataTransfer.setData("text/plain", dragged.dataset.page); // Firefox no empieza el arrastre sin datos.
+  dragged.classList.add("is-dragging");
+});
+pageGrid.addEventListener("dragover", (event) => {
+  const over = dragged && event.target.closest("li");
+  if (!over) return;
+  event.preventDefault();
+  clearDropMark();
+  if (over === dragged) return;
+  const box = over.getBoundingClientRect();
+  over.dataset.drop = event.clientX < box.left + box.width / 2 ? "before" : "after";
+});
+pageGrid.addEventListener("drop", (event) => {
+  const over = pageGrid.querySelector("[data-drop]");
+  if (!dragged || !over) return;
+  event.preventDefault();
+  moveThumb(dragged, over.dataset.drop === "before" ? over : over.nextElementSibling);
+  updateThumbButtons();
+  announceMove(dragged);
+});
+pageGrid.addEventListener("dragend", () => {
+  dragged?.classList.remove("is-dragging");
+  dragged = null;
+  clearDropMark();
 });
 
 modeRadios.forEach((radio) => radio.addEventListener("change", changeMode));

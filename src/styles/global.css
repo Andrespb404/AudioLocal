@@ -754,6 +754,11 @@ body.drag-over:not([data-state="empty"]):lang(en)::after {
 
 /* En el celular, la acción principal no debe quedar fuera de la pantalla. El reproductor ya ocupa ese borde. */
 @media (max-width: 559px) {
+  /* Al tabular o mover una miniatura, lo enfocado no debe quedar debajo de esa barra. */
+  html {
+    scroll-padding-block-end: 140px;
+  }
+
   body:not(:has(.player:not([hidden]))) .actions {
     position: sticky;
     bottom: 0;

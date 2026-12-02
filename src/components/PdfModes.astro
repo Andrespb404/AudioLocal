@@ -26,6 +26,8 @@ const modes = ['to-images', 'from-images', 'merge', 'split', 'organize', 'compre
   .seg-nine {
     --cols: 3;
     --rows: 3;
+    /* El resaltado mide un tercio del alto: si un nombre ocupa dos líneas, todas las filas crecen igual. */
+    grid-auto-rows: 1fr;
   }
 
   .seg-nine:has(label:nth-of-type(2) input:checked) { --col: 1; --row: 0; }
