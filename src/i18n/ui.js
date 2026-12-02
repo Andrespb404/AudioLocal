@@ -87,7 +87,7 @@ export const ui = {
       noEncoders: 'Este navegador no puede recodificar video. Solo funcionarán los cambios de formato que no lo necesiten. Prueba con Chrome o Edge en una computadora.',
     },
     pdfOptions: {
-      modesLabel: 'Qué quieres hacer',
+      modesLabel: '¿Qué quieres hacer con tu PDF?',
       modes: {
         'to-images': { name: 'PDF a imagen', detail: 'JPG o PNG' },
         'from-images': { name: 'Imagen a PDF', detail: 'JPG o PNG' },
@@ -327,7 +327,7 @@ export const ui = {
       noEncoders: 'This browser can\'t re-encode video. Only format changes that don\'t need it will work. Try Chrome or Edge on a computer.',
     },
     pdfOptions: {
-      modesLabel: 'What do you want to do',
+      modesLabel: 'What do you want to do with your PDF?',
       modes: {
         'to-images': { name: 'PDF to image', detail: 'JPG or PNG' },
         'from-images': { name: 'Image to PDF', detail: 'JPG or PNG' },
