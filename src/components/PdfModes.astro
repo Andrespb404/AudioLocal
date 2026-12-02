@@ -6,45 +6,99 @@ const text = ui[lang].pdfOptions;
 const modes = ['to-images', 'from-images', 'merge', 'split', 'organize', 'compress', 'number', 'protect', 'unlock'];
 ---
 
-<div class="seg seg-nine pdf-modes enter enter-1" id="pdfModes" role="radiogroup" aria-label={text.modesLabel}>
-  <span class="seg-slider" aria-hidden="true"></span>
-  {
-    modes.map((mode) => (
-      <label>
-        <input class="sr-only" type="radio" name="pdfMode" value={mode} checked={mode === preset} />
-        <span class="choice-box">
-          <span class="choice-name">{text.modes[mode].name}</span>
-          <span class="choice-detail">{text.modes[mode].detail}</span>
-        </span>
-      </label>
-    ))
-  }
-</div>
+<!-- pdf-app.js oculta #pdfModes mientras convierte: la pregunta se va con las tarjetas. -->
+<fieldset class="pdf-modes enter enter-1" id="pdfModes">
+  <legend class="modes-title">{text.modesLabel}</legend>
+  <div class="mode-grid">
+    {
+      modes.map((mode) => (
+        <label>
+          <input class="sr-only" type="radio" name="pdfMode" value={mode} checked={mode === preset} />
+          <span class="choice-box">
+            <span class="choice-name">{text.modes[mode].name}</span>
+            <span class="choice-detail">{text.modes[mode].detail}</span>
+          </span>
+        </label>
+      ))
+    }
+  </div>
+</fieldset>
 
 <style>
-  /* Nueve modos en 3 × 3. El indicador rojo sigue a la opción elegida. */
-  .seg-nine {
-    --cols: 3;
-    --rows: 3;
-    /* El resaltado mide un tercio del alto: si un nombre ocupa dos líneas, todas las filas crecen igual. */
-    grid-auto-rows: 1fr;
-  }
-
-  .seg-nine:has(label:nth-of-type(2) input:checked) { --col: 1; --row: 0; }
-  .seg-nine:has(label:nth-of-type(3) input:checked) { --col: 2; --row: 0; }
-  .seg-nine:has(label:nth-of-type(4) input:checked) { --col: 0; --row: 1; }
-  .seg-nine:has(label:nth-of-type(5) input:checked) { --col: 1; --row: 1; }
-  .seg-nine:has(label:nth-of-type(6) input:checked) { --col: 2; --row: 1; }
-  .seg-nine:has(label:nth-of-type(7) input:checked) { --col: 0; --row: 2; }
-  .seg-nine:has(label:nth-of-type(8) input:checked) { --col: 1; --row: 2; }
-  .seg-nine:has(label:nth-of-type(9) input:checked) { --col: 2; --row: 2; }
-
   .pdf-modes {
-    margin-top: 32px;
+    min-inline-size: 0;
+    margin: 32px 0 0;
+    padding: 0;
+    border: 0;
   }
 
-  .pdf-modes :global(.choice-name) {
+  .modes-title {
+    padding: 0 0 10px;
+    color: var(--text);
     font-size: 1rem;
+    font-weight: 600;
+  }
+
+  /* Nueve tarjetas en 3 × 3. Si un nombre ocupa dos líneas, todas las filas crecen igual. */
+  .mode-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-auto-rows: 1fr;
+    gap: 8px;
+  }
+
+  label {
+    display: block;
+    cursor: pointer;
+  }
+
+  .choice-box {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    height: 100%;
+    padding: 12px 14px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    background: var(--surface-raised);
+    color: var(--muted);
+    transition: border-color 0.15s, background-color 0.15s;
+  }
+
+  .choice-name {
+    font-size: 1rem;
+  }
+
+  label:hover input:not(:checked) + .choice-box {
+    border-color: var(--field-line);
+  }
+
+  input:checked + .choice-box {
+    border-color: var(--red);
+    background: var(--red-tint);
+  }
+
+  input:checked + .choice-box .choice-name,
+  input:checked + .choice-box .choice-detail {
+    color: #fff;
+  }
+
+  /* La marca dice cuál está elegida sin depender del color. */
+  input:checked + .choice-box::after {
+    content: '✓';
+    position: absolute;
+    top: 8px;
+    right: 10px;
+    color: var(--red-text);
+    font-size: 0.875rem;
+    font-weight: 700;
+    line-height: 1;
+  }
+
+  input:focus-visible + .choice-box {
+    outline: 2px solid #fff;
+    outline-offset: 2px;
   }
 
   /* La tarjeta blanca ya no necesita tanta separación con el selector encima. */
@@ -58,14 +112,20 @@ const modes = ['to-images', 'from-images', 'merge', 'split', 'organize', 'compre
     }
 
     /* En el celular, 3 × 3 solo con el nombre: el detalle no cabe. */
-    .pdf-modes :global(.choice-detail) {
+    .choice-detail {
       display: none;
     }
 
-    .pdf-modes :global(.choice-box) {
+    .choice-box {
       justify-content: center;
       padding: 10px 6px;
       text-align: center;
+    }
+
+    input:checked + .choice-box::after {
+      top: 4px;
+      right: 5px;
+      font-size: 0.75rem;
     }
   }
 </style>
